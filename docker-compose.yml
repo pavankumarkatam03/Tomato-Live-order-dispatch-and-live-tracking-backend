@@ -1,0 +1,19 @@
+services:
+  tomato-live:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - NODE_ENV=production
+      - DB_PATH=/app/data/tomato-live.db
+      - JWT_SECRET=${JWT_SECRET:-tomato_live_prod_secret_change_me}
+      - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      - ENABLE_EVAL_HOOKS=${ENABLE_EVAL_HOOKS:-true}
+      - RATE_LIMIT_ENABLED=true
+    volumes:
+      - tomato_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  tomato_data:

@@ -1,0 +1,27 @@
+{
+  "name": "tomato-live",
+  "version": "1.0.0",
+  "description": "Tomato Live: Real-time order dispatch, geospatial tracking, atomic concurrency-safe assignment, payment webhooks, and grounded AI support.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/integration.test.js",
+    "simulate": "node scripts/simulate.mjs",
+    "simulate:fast": "node scripts/simulate.mjs --orders 200 --riders 100 --fast"
+  },
+  "keywords": [
+    "dispatch",
+    "realtime",
+    "sse",
+    "websocket",
+    "geohash",
+    "idempotency",
+    "sqlite-wal",
+    "ai-support"
+  ],
+  "license": "MIT"
+}

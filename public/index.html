@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tomato Live — Real-Time Dispatch &amp; Tracking</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="13" r="8"></circle>
+            <path d="M12 5V2"></path>
+            <path d="M9 4c1.5 1 4.5 1 6 0"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Tomato <span class="live-word">Live</span></div>
+          <div class="brand-sub">Dispatch &amp; Realtime Tracking</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="ops">Ops Command</button>
+        <button class="nav-tab" data-tab="track">Track &amp; AI Support</button>
+        <button class="nav-tab" data-tab="restaurant">Order &amp; Pay</button>
+        <button class="nav-tab" data-tab="rider">Rider App</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="conn-pill" id="connPill" title="Realtime SSE connection">
+          <span class="pulse-dot"></span>
+          <span id="connText">Connecting</span>
+        </div>
+        <button class="btn btn-primary" id="btnSimulateWave">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+          Run Live Demo Wave
+        </button>
+        <a class="btn btn-ghost" href="/docs" target="_blank">API Docs</a>
+      </div>
+    </header>
+
+    <!-- KPI Ribbon -->
+    <section class="kpi-ribbon">
+      <div class="kpi-card">
+        <div class="kpi-label">Active Orders</div>
+        <div class="kpi-value" id="kpiActiveOrders">0</div>
+        <div class="kpi-meta"><span id="kpiTotalOrders">0</span> total · <span id="kpiBatched">0</span> batched</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Online Riders</div>
+        <div class="kpi-value text-green" id="kpiOnlineRiders">0</div>
+        <div class="kpi-meta"><span id="kpiTotalRiders">0</span> fleet · <span id="kpiPendingOffers">0</span> open offers</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Dispatch Latency p95</div>
+        <div class="kpi-value text-cyan" id="kpiLatency">0<small>ms</small></div>
+        <div class="kpi-meta">async outbox queue</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Surge Multiplier</div>
+        <div class="kpi-value text-amber" id="kpiSurge">1.0<small>x</small></div>
+        <div class="kpi-meta" id="kpiSurgeLevel">Normal demand</div>
+      </div>
+      <div class="kpi-card kpi-safe">
+        <div class="kpi-label">Double Assignments</div>
+        <div class="kpi-value text-green" id="kpiDoubleAssign">0</div>
+        <div class="kpi-meta">BEGIN IMMEDIATE lock</div>
+      </div>
+      <div class="kpi-card kpi-safe">
+        <div class="kpi-label">Capacity Violations</div>
+        <div class="kpi-value text-green" id="kpiCapViolations">0</div>
+        <div class="kpi-meta">DB CHECK enforced</div>
+      </div>
+    </section>
+
+    <!-- TAB 1: OPS COMMAND -->
+    <main class="tab-panel active" id="tab-ops">
+      <div class="ops-grid">
+        <div class="panel map-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live City Dispatch Map</h2>
+              <p>Bengaluru grid · Geospatial O(1) index · Auto-offline after 60s silent</p>
+            </div>
+            <div class="map-legend">
+              <span><i class="dot dot-rest"></i> Restaurant</span>
+              <span><i class="dot dot-rider"></i> Free Rider</span>
+              <span><i class="dot dot-busy"></i> Delivering</span>
+              <span><i class="dot dot-batch"></i> Batched</span>
+              <span><i class="dot dot-off"></i> Offline</span>
+            </div>
+          </div>
+          <div class="map-wrap">
+            <canvas id="cityMap"></canvas>
+            <div class="map-tooltip hidden" id="mapTooltip"></div>
+            <div class="map-overlay-badge">
+              <span>SSE + WS Gateway</span>
+              <strong id="mapScaleLabel">1.1km grid cells</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel feed-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live Event Stream</h2>
+              <p>Dispatch, GPS, payments &amp; transitions</p>
+            </div>
+            <button class="btn btn-mini btn-ghost" id="btnClearFeed">Clear</button>
+          </div>
+          <div class="event-feed" id="eventFeed">
+            <div class="empty-state">Waiting for realtime events… Click <strong>Run Live Demo Wave</strong> to watch live dispatch.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ops-bottom">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Active &amp; Recent Orders</h2>
+              <p>Click any row to open live tracking &amp; grounded AI support</p>
+            </div>
+            <select class="select" id="opsStatusFilter">
+              <option value="">All Statuses</option>
+              <option value="PLACED">PLACED</option>
+              <option value="ACCEPTED">ACCEPTED</option>
+              <option value="READY">READY</option>
+              <option value="PICKED_UP">PICKED_UP</option>
+              <option value="DELIVERED">DELIVERED</option>
+              <option value="CANCELLED">CANCELLED</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Restaurant</th>
+                  <th>Status</th>
+                  <th>Payment</th>
+                  <th>Rider</th>
+                  <th>ETA</th>
+                  <th>Total</th>
+                  <th>Flags</th>
+                </tr>
+              </thead>
+              <tbody id="ordersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Ops Delay Classifier</h2>
+              <p>Live root-cause breakdown from AI tool calls</p>
+            </div>
+            <button class="btn btn-mini btn-ghost" id="btnRefreshDelays">Refresh</button>
+          </div>
+          <div class="delay-list" id="delayList">
+            <div class="empty-state">No active delays detected.</div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB 2: TRACK & AI SUPPORT -->
+    <main class="tab-panel" id="tab-track">
+      <div class="track-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Customer Live Tracking (SSE)</h2>
+              <p>Subscribed directly to <code>GET /api/orders/:id/track</code></p>
+            </div>
+            <select class="select" id="trackOrderSelect"></select>
+          </div>
+
+          <div id="trackContent">
+            <div class="empty-state">Place or simulate an order to watch live SSE tracking and ETA updates.</div>
+          </div>
+        </div>
+
+        <div class="panel ai-panel">
+          <div class="panel-head">
+            <div>
+              <h2>AI Support Assistant</h2>
+              <p>Grounded strictly in live tool calls — never invents a status</p>
+            </div>
+            <span class="badge badge-cyan">Tool-Grounded</span>
+          </div>
+
+          <div class="ai-quick-prompts">
+            <button class="chip" data-q="Where is my order?">Where is my order?</button>
+            <button class="chip" data-q="Why is it late?">Why is it late?</button>
+            <button class="chip" data-q="What is my payment status and total?">Payment status?</button>
+          </div>
+
+          <div class="chat-messages" id="chatMessages">
+            <div class="msg msg-bot">
+              <div class="msg-text">Ask me about any order. I execute live read-only tools (<code>get_order_status</code>, <code>get_rider_location</code>, <code>get_dispatch_history</code>, <code>classify_delay_reason</code>) before answering.</div>
+            </div>
+          </div>
+
+          <form class="chat-input-row" id="chatForm">
+            <input class="input" id="chatInput" type="text" placeholder="Ask: Where is my order? Why is it late?" autocomplete="off" />
+            <button class="btn btn-primary" type="submit">Ask AI</button>
+          </form>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB 3: RESTAURANT & PAYMENT -->
+    <main class="tab-panel" id="tab-restaurant">
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Place Idempotent Order</h2>
+              <p><code>POST /api/orders</code> with <code>Idempotency-Key</code></p>
+            </div>
+          </div>
+          <form class="form-stack" id="createOrderForm">
+            <label class="field">
+              <span>Restaurant</span>
+              <select class="select" id="orderRestaurant"></select>
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span>Item</span>
+                <input class="input" id="orderItemName" value="Hyderabadi Dum Biryani" />
+              </label>
+              <label class="field" style="max-width:110px;">
+                <span>Price (₹)</span>
+                <input class="input" id="orderItemPrice" type="number" min="1" value="320" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Idempotency-Key (re-submit same key to verify replay!)</span>
+              <div class="field-row">
+                <input class="input mono" id="orderIdempotencyKey" />
+                <button class="btn btn-ghost" type="button" id="btnNewIdempKey">New Key</button>
+              </div>
+            </label>
+            <button class="btn btn-primary" type="submit">Place Order</button>
+          </form>
+          <div class="result-box hidden" id="createOrderResult"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Payment Webhook &amp; Kitchen State Machine</h2>
+              <p>HMAC-SHA256 signed webhook → Accept → Mark READY (triggers async dispatch)</p>
+            </div>
+          </div>
+          <div class="kitchen-orders" id="kitchenOrders"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB 4: RIDER APP -->
+    <main class="tab-panel" id="tab-rider">
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Rider Console</h2>
+              <p>Inspect live 30s offers, accept/reject atomically, and ping GPS</p>
+            </div>
+            <select class="select" id="riderSelect"></select>
+          </div>
+          <div id="riderProfileCard"></div>
+          <div class="section-subtitle">Pending Dispatch Offers (<code>GET /api/riders/:id/offers</code>)</div>
+          <div id="riderOffersList" class="offers-list"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Active Deliveries</h2>
+              <p>Assigned orders (enforcing capacity limits)</p>
+            </div>
+          </div>
+          <div id="riderActiveOrders" class="kitchen-orders"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
