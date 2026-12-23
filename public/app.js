@@ -1009,6 +1009,16 @@ $('createOrderForm').addEventListener('submit', async (e) => {
   }
 });
 
+function formatAiText(text) {
+  const escaped = String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return escaped
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
+}
+
 // AI Support Chat
 async function sendAiQuestion(question) {
   const orderId = state.selectedOrderId;
@@ -1024,11 +1034,20 @@ async function sendAiQuestion(question) {
       method: 'POST',
       body: { order_id: orderId, question },
     });
+    const isGemini = String(data.source || '').startsWith('gemini:');
+    const stagesText = Array.isArray(data.completed_stages) && data.completed_stages.length
+      ? data.completed_stages.join(' → ')
+      : '';
     const bMsg = document.createElement('div');
     bMsg.className = 'msg msg-bot';
     bMsg.innerHTML = `
-      <div class="msg-text">${data.answer}</div>
-      ${data.delay_classification ? `<div style="margin-top:6px;"><span class="badge ${data.delay_classification.is_delayed ? 'badge-amber' : 'badge-green'}">${data.delay_classification.category}</span> <span class="mono" style="font-size:11px;color:var(--muted);">status=${data.grounded_status ?? 'NOT_FOUND'}</span></div>` : ''}
+      <div class="msg-text">${formatAiText(data.answer)}</div>
+      ${data.delay_classification ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+        <span class="badge ${data.delay_classification.is_delayed ? 'badge-amber' : 'badge-green'}">${data.delay_classification.category}</span>
+        <span class="badge ${isGemini ? 'badge-purple' : 'badge-cyan'}">${isGemini ? 'Gemini Live' : 'Tool Grounded'}</span>
+        <span class="mono" style="font-size:11px;color:var(--muted);">status=${data.grounded_status ?? 'NOT_FOUND'}</span>
+      </div>` : ''}
+      ${stagesText ? `<div class="mono" style="margin-top:5px;font-size:10.5px;color:var(--muted);">Completed: ${stagesText}</div>` : ''}
       <details class="tool-trace">
         <summary>Inspect ${(data.tool_calls || []).length} live tool calls</summary>
         <pre style="margin:6px 0 0;overflow-x:auto;">${JSON.stringify(data.tool_calls, null, 2)}</pre>

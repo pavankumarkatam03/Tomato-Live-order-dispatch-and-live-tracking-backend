@@ -64,6 +64,7 @@ export function loadConfig(overrides = {}) {
     rateLimitSupportMax: Number(process.env.RATE_LIMIT_SUPPORT_MAX || 60),
 
     geminiApiKey: process.env.GEMINI_API_KEY || '',
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     ...overrides,
   };
 

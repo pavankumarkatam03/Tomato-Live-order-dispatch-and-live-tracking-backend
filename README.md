@@ -95,7 +95,7 @@ npm run simulate:fast
 - `POST /api/riders/:id/offers/:offerId/reject` — Immediately moves order to next nearest rider.
 - `GET /api/orders/:id` — Returns order with `id`, `status`, `total`, `rider_location`, `eta_seconds`, `timeline`.
 - `GET /api/orders/:id/track` — **SSE** live tracking (`Authorization: Bearer <jwt>` or `?token=<jwt>`). Emits `snapshot`, `status_changed`, `payment_updated`, `rider_assigned`, `location_update`.
-- `GET /api/support/ask` (`POST /api/support/ask`) — Tool-grounded AI support executing `get_order_status`, `get_payment_status`, `get_rider_location`, `get_dispatch_history`, and `classify_delay_reason`.
+- `POST /api/support/ask` — Tool-grounded AI support executing `get_order_status`, `get_payment_status`, `get_rider_location`, `get_dispatch_history`, and `classify_delay_reason`.
 
 ### WebSocket Realtime Channel (`/ws`)
 - Order tracking: `ws://host/ws?channel=order&order_id=<id>&token=<jwt>`

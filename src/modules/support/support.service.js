@@ -25,10 +25,40 @@ export function createSupportService({ db, config, locationStore, ordersService 
     }
 
     const restaurant = db.prepare('SELECT id, name, avg_prep_seconds FROM restaurants WHERE id = ?').get(orderRow.restaurant_id);
+    const STAGE_FLOW = ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED'];
+    const stageIdx = STAGE_FLOW.indexOf(orderRow.status);
+    const completedStages =
+      orderRow.status === 'CANCELLED'
+        ? [
+            orderRow.placed_at ? 'PLACED' : null,
+            orderRow.paid_at ? 'PAID' : null,
+            orderRow.accepted_at ? 'ACCEPTED' : null,
+            orderRow.ready_at ? 'READY' : null,
+            'CANCELLED',
+          ].filter(Boolean)
+        : [
+            orderRow.placed_at ? 'PLACED' : null,
+            orderRow.paid_at ? 'PAID' : null,
+            stageIdx >= 1 ? 'ACCEPTED' : null,
+            stageIdx >= 2 ? 'READY' : null,
+            orderRow.assigned_at ? 'RIDER_ASSIGNED' : null,
+            stageIdx >= 3 ? 'PICKED_UP' : null,
+            stageIdx >= 4 ? 'DELIVERED' : null,
+          ].filter(Boolean);
+    const nextStage =
+      orderRow.status === 'CANCELLED' || orderRow.status === 'DELIVERED'
+        ? null
+        : orderRow.status === 'PLACED' && orderRow.payment_status !== 'SUCCEEDED'
+          ? 'PAYMENT_CONFIRMATION'
+          : STAGE_FLOW[Math.max(0, stageIdx) + 1] || null;
+
     const orderOut = {
       found: true,
       order_id: orderRow.id,
       status: orderRow.status,
+      completed_stages: completedStages,
+      current_stage: orderRow.status,
+      next_stage: nextStage,
       total: Number(orderRow.total),
       restaurant_name: restaurant?.name || orderRow.restaurant_id,
       eta_seconds: orderRow.eta_seconds,
@@ -36,6 +66,7 @@ export function createSupportService({ db, config, locationStore, ordersService 
       surge_multiplier: Number(orderRow.surge_multiplier),
       batch_id: orderRow.batch_id,
       placed_at: orderRow.placed_at,
+      paid_at: orderRow.paid_at,
       accepted_at: orderRow.accepted_at,
       ready_at: orderRow.ready_at,
       assigned_at: orderRow.assigned_at,
@@ -303,40 +334,71 @@ export function createSupportService({ db, config, locationStore, ordersService 
     return parts.join(' ');
   }
 
-  async function maybeRefineWithGemini({ question, groundedAnswer, toolCalls, orderStatus }) {
-    if (!config.geminiApiKey) return null;
-    try {
-      const prompt = [
-        'You are Tomato Live AI Support. Answer the user concisely in 1-3 sentences.',
-        `CRITICAL RULE: Only state facts from the tool outputs below. The exact order status MUST be "${orderStatus}". Never invent a status, rider name, or ETA.`,
-        `User question: ${question}`,
-        `Tool outputs: ${JSON.stringify(toolCalls)}`,
-        `Draft grounded answer: ${groundedAnswer}`,
-      ].join('\n');
+  async function maybeRefineWithGemini({ question, groundedAnswer, toolCalls, orderOut, riderOut, delay }) {
+    if (!config.geminiApiKey) return { text: null, model: null, error: 'not_configured' };
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: 160 },
-          }),
-          signal: AbortSignal.timeout(3500),
-        },
-      );
-      if (!res.ok) return null;
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      // Safety guardrail: must actually mention real order status to prevent hallucinated state
-      if (text && text.toUpperCase().includes(orderStatus)) {
-        return text;
+    const modelsToTry = [
+      config.geminiModel || 'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-flash-lite-latest',
+    ].filter((m, i, arr) => arr.indexOf(m) === i);
+
+    const prompt = [
+      'You are Tomato Live AI Support, a helpful, concise real-time food delivery assistant.',
+      'Answer the customer directly based on their question and the exact completed stages of their order.',
+      `CRITICAL GROUNDING RULES:`,
+      `- The exact current order status MUST be explicitly named as "${orderOut.status}".`,
+      `- Completed stages so far: ${orderOut.completed_stages.join(' -> ')}.`,
+      `- Next expected stage: ${orderOut.next_stage || 'NONE (terminal state)'}.`,
+      `- Never invent a status, rider name, ETA, distance, or refund promise not present in the tool outputs.`,
+      `- If the customer asks "why is it late?" or about delays, reference the real delay classification (${delay.category}) and explanation.`,
+      `- Keep the reply warm, natural, and crisp (2-4 short sentences max). Include live ETA in minutes if not delivered/cancelled.`,
+      '',
+      `Customer question: ${question}`,
+      `Live rider snapshot: ${JSON.stringify(riderOut)}`,
+      `Full verified tool outputs: ${JSON.stringify(toolCalls)}`,
+      `Verified baseline facts: ${groundedAnswer}`,
+    ].join('\n');
+
+    let lastErr = null;
+    for (const model of modelsToTry) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': config.geminiApiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.2, maxOutputTokens: 220 },
+            }),
+            signal: AbortSignal.timeout(7000),
+          },
+        );
+        if (!res.ok) {
+          lastErr = `http_${res.status}_${model}`;
+          continue;
+        }
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text || '')
+          .join('')
+          .trim();
+        // Safety guardrail: must actually mention real order status to prevent hallucinated state
+        if (text && text.toUpperCase().includes(orderOut.status)) {
+          return { text, model, error: null };
+        }
+        lastErr = `guardrail_rejected_${model}`;
+      } catch (err) {
+        lastErr = err?.name === 'TimeoutError' ? `timeout_${model}` : `network_${model}`;
       }
-      return null;
-    } catch {
-      return null;
     }
+
+    return { text: null, model: null, error: lastErr };
   }
 
   async function ask({ body, actor }) {
@@ -385,13 +447,15 @@ export function createSupportService({ db, config, locationStore, ordersService 
     }
 
     const baseAnswer = composeGroundedAnswer({ question, ...result });
-    const llmAnswer = await maybeRefineWithGemini({
+    const llmResult = await maybeRefineWithGemini({
       question,
       groundedAnswer: baseAnswer,
       toolCalls: result.toolCalls,
-      orderStatus: result.orderOut.status,
+      orderOut: result.orderOut,
+      riderOut: result.riderOut,
+      delay: result.delay,
     });
-    const finalAnswer = llmAnswer || baseAnswer;
+    const finalAnswer = llmResult.text || baseAnswer;
 
     // Persist ops delay classification on the order row
     db.prepare('UPDATE orders SET delay_reason = ? WHERE id = ?').run(
@@ -419,12 +483,15 @@ export function createSupportService({ db, config, locationStore, ordersService 
       order_id: orderId,
       found: true,
       grounded_status: result.orderOut.status,
+      completed_stages: result.orderOut.completed_stages,
+      next_stage: result.orderOut.next_stage,
       payment_status: result.paymentOut.payment_status,
       eta_seconds: result.orderOut.eta_seconds,
       answer: finalAnswer,
       delay_classification: result.delay,
       tool_calls: result.toolCalls,
-      source: llmAnswer ? 'gemini_tool_grounded' : 'deterministic_tool_grounding',
+      source: llmResult.text ? `gemini:${llmResult.model}` : 'deterministic_tool_grounding',
+      ...(llmResult.text ? {} : { gemini_fallback_reason: llmResult.error }),
     };
   }
 
