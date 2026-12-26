@@ -15,11 +15,11 @@ cp .env.example .env
 npm start
 ```
 
-Server endpoints once running:
-- Live Operations Console: `http://localhost:3000`
-- OpenAPI 3.1 UI: `http://localhost:3000/docs`
-- OpenAPI Spec JSON: `http://localhost:3000/openapi.json`
-- Health Check: `http://localhost:3000/health`
+Live deployment endpoints:
+- Live Operations Console: `https://tomato-live-udc7.onrender.com`
+- OpenAPI 3.1 UI: `https://tomato-live-udc7.onrender.com/docs`
+- OpenAPI Spec JSON: `https://tomato-live-udc7.onrender.com/openapi.json`
+- Health Check: `https://tomato-live-udc7.onrender.com/health`
 
 Run integration tests and load simulator:
 
@@ -73,7 +73,7 @@ Self-registration is open for `customer`, `restaurant`, and `rider` roles (`POST
 
 1. **Automated / Evaluation Actors** (`ENABLE_EVAL_HOOKS=true`):
    ```bash
-   curl -X POST http://localhost:3000/api/eval/actors \
+   curl -X POST https://tomato-live-udc7.onrender.com/api/eval/actors \
      -H "Content-Type: application/json" \
      -d '{"riders": 3, "restaurants": 1, "customers": 2, "near": {"lat": 12.9716, "lng": 77.5946}, "rider_capacity": 2}'
    ```
