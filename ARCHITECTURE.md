@@ -4,31 +4,58 @@
 
 ```mermaid
 flowchart TD
-    Client["Clients (Customer / Restaurant / Rider / Ops)"] --> Gateway["HTTP & WebSocket Gateway<br/>(Rate Limiter + HS256 JWT + RBAC)"]
+    classDef client fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1.5px
+    classDef gateway fill:#7c2d12,stroke:#fb923c,color:#fff7ed,stroke-width:2px
+    classDef service fill:#1e3a8a,stroke:#60a5fa,color:#eff6ff,stroke-width:1.5px
+    classDef spatial fill:#065f46,stroke:#34d399,color:#ecfdf5,stroke-width:1.5px
+    classDef storage fill:#4c1d95,stroke:#a78bfa,color:#f5f3ff,stroke-width:2px
+    classDef worker fill:#831843,stroke:#f472b6,color:#fdf2f8,stroke-width:2px
+    classDef realtime fill:#0f766e,stroke:#2dd4bf,color:#f0fdfa,stroke-width:1.5px
 
-    Gateway -->|POST /api/orders<br/>POST /api/orders/:id/status| Orders["Orders Service<br/>(State Machine + Idempotency)"]
-    Gateway -->|POST /api/payments/webhook| Payments["Payments Service<br/>(HMAC-SHA256 + Dedup)"]
-    Gateway -->|POST /api/riders/:id/location| LocStore["In-Memory Spatial Grid<br/>(~1.1km cells + Geohash)"]
-    Gateway -->|POST /api/riders/:id/offers/:id/accept| Offers["Offer Service<br/>(Atomic Claim)"]
-    Gateway -->|POST /api/support/ask| Support["Grounded Support Engine<br/>(Read-Only Tool Calls)"]
+    Client["Clients: Customer, Restaurant, Rider, Ops"]:::client --> Gateway["HTTP & WebSocket Gateway - Rate Limiter, JWT, RBAC"]:::gateway
 
-    Orders -->|Transactional Outbox| DB[("SQLite WAL<br/>(BEGIN IMMEDIATE)")]
+    subgraph Core["Core API Modules"]
+        Orders["Orders Service - State Machine & Idempotency"]:::service
+        Payments["Payments Service - HMAC-SHA256 & Dedup"]:::service
+        Offers["Offer Service - Atomic Claim"]:::service
+        Support["Grounded Support - Read-Only Tools"]:::service
+        LocStore["Spatial Grid Index - 1.1km Cells & Geohash"]:::spatial
+    end
+
+    Gateway -->|"POST /orders, /status"| Orders
+    Gateway -->|"POST /payments/webhook"| Payments
+    Gateway -->|"POST /riders/:id/location"| LocStore
+    Gateway -->|"POST /offers/:id/accept"| Offers
+    Gateway -->|"POST /support/ask"| Support
+
+    subgraph Persistence["Persistence & Async Dispatch"]
+        DB[("SQLite WAL - BEGIN IMMEDIATE")]:::storage
+        Worker["Async Dispatch Worker - Radii 2 to 25km, Surge, Batching"]:::worker
+    end
+
+    Orders -->|"Outbox: dispatch_jobs"| DB
     Payments --> DB
     Offers --> DB
     Support --> DB
-    LocStore -->|Async Batch Flush (1.5s)<br/>& 60s Offline Sweep| DB
+    LocStore -->|"Batch Flush & 60s Sweep"| DB
 
-    DB -->|Poll / Trigger| Worker["Async Dispatch Worker<br/>(Expanding Radii 2→5→10→25 km<br/>Surge + Same-Route Batching)"]
-    Worker -->|Create Offer (30s TTL)| DB
+    DB -->|"Poll & Trigger"| Worker
+    Worker -->|"Create Offer 30s TTL"| DB
 
-    Orders -->|Publish| Hub["Realtime Pub/Sub Hub"]
-    Payments -->|Publish| Hub
-    Offers -->|Publish| Hub
-    LocStore -->|Publish| Hub
-    Worker -->|Publish| Hub
+    subgraph Streaming["Realtime Fan-Out"]
+        Hub["Realtime Pub/Sub Hub"]:::realtime
+        SSE["SSE: /api/orders/:id/track & /api/ops/stream"]:::realtime
+        WS["WebSocket: /ws?channel=order or ops"]:::realtime
+    end
 
-    Hub -->|SSE| SSE["GET /api/orders/:id/track<br/>GET /api/ops/stream"]
-    Hub -->|RFC 6455 WS| WS["/ws?channel=order|ops"]
+    Orders --> Hub
+    Payments --> Hub
+    Offers --> Hub
+    LocStore --> Hub
+    Worker --> Hub
+
+    Hub --> SSE
+    Hub --> WS
 ```
 
 ## Dispatch & Concurrency Flow
