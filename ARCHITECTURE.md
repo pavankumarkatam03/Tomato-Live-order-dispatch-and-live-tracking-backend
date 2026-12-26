@@ -62,26 +62,78 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant R as Restaurant
-    participant API as Order API
+    autonumber
+    actor C as Frontend / Customer
+    actor R as Restaurant
+    participant API as Order & Offer API
     participant DB as SQLite WAL
     participant W as Dispatch Worker
-    participant D as Rider
-    participant C as Customer (SSE/WS)
+    actor D1 as Rider 1
+    actor D2 as Rider 2
 
-    R->>API: POST /api/orders/:id/status {READY}
-    API->>DB: BEGIN IMMEDIATE: update status + insert dispatch_jobs
-    API-->>R: 200 OK (returns immediately)
+    rect rgb(30, 58, 138)
+        Note over C,DB: Stage 1 - Idempotent Order & Signed Payment Gate
+        C->>API: POST /api/orders + Idempotency-Key
+        API->>DB: Insert order PLACED
+        API-->>C: 201 Created + SSE /track
+        API->>DB: POST /api/payments/webhook - HMAC verified
+        Note over DB: payment_status = SUCCEEDED
+    end
 
-    W->>DB: Poll due dispatch_jobs
-    W->>W: Query spatial grid (2km → 5km → 10km → 25km)
-    W->>DB: Insert dispatch_offers (PENDING, expires_at = +30s)
+    rect rgb(88, 28, 135)
+        Note over R,W: Stage 2 - Kitchen Prep & Transactional Outbox
+        R->>API: POST /status ACCEPTED then READY
+        API->>DB: BEGIN IMMEDIATE - update READY + insert dispatch_jobs
+        API-->>R: 200 OK immediately
+        W->>DB: Poll due dispatch_jobs
+        W->>DB: Create dispatch_offers with 30s TTL
+    end
 
-    D->>API: POST /api/riders/:id/offers/:offerId/accept
-    API->>DB: BEGIN IMMEDIATE
-    Note over API,DB: 1. Check offer PENDING & not expired<br/>2. UPDATE orders SET assigned_rider_id=? WHERE status='READY' AND assigned_rider_id IS NULL<br/>3. UPDATE riders SET active_orders=active_orders+1 WHERE active_orders < capacity<br/>4. Mark competing offers SUPERSEDED
-    API-->>D: 200 OK (or 409 / 410 if race lost or expired)
-    API->>C: Push rider_assigned + live ETA
+    rect rgb(131, 24, 67)
+        Note over D1,DB: Stage 3 - Parallel Accept Race
+        par Concurrent Rider Accepts
+            D1->>API: POST /offers/id/accept
+        and
+            D2->>API: POST /offers/id/accept
+        end
+        API->>DB: BEGIN IMMEDIATE - conditional UPDATE WHERE assigned_rider_id IS NULL
+        alt Rider 1 wins lock
+            API-->>D1: 200 OK - assigned and capacity incremented
+            API-->>D2: 409 ORDER_ALREADY_ASSIGNED
+        else Accepted after 30s TTL
+            API-->>D1: 410 OFFER_EXPIRED - requeued to next rider
+        end
+    end
+
+    rect rgb(15, 118, 110)
+        Note over D1,C: Stage 4 - Live Tracking & Frontend Updates
+        D1->>API: POST /riders/:id/location every 5s
+        API-->>C: SSE location_update + dynamic ETA
+        D1->>API: POST /status PICKED_UP then DELIVERED
+        API-->>C: SSE status_changed + rider moved to destination
+    end
+```
+
+## Present Stage & Frontend UI Mapping
+
+```mermaid
+flowchart LR
+    classDef placed fill:#78350f,stroke:#f59e0b,color:#fef3c7,stroke-width:2px
+    classDef paid fill:#065f46,stroke:#10b981,color:#d1fae5,stroke-width:2px
+    classDef accepted fill:#164e63,stroke:#06b6d4,color:#cffafe,stroke-width:2px
+    classDef ready fill:#4c1d95,stroke:#a78bfa,color:#ede9fe,stroke-width:2px
+    classDef picked fill:#1e3a8a,stroke:#60a5fa,color:#dbeafe,stroke-width:2px
+    classDef delivered fill:#14532d,stroke:#22c55e,color:#dcfce7,stroke-width:2px
+    classDef cancelled fill:#7f1d1d,stroke:#ef4444,color:#fee2e2,stroke-width:2px
+
+    S1["1. PLACED - Amber Badge"]:::placed -->|"Signed Webhook"| S2["2. PAID - Green Payment Badge"]:::paid
+    S2 -->|"Restaurant Accept"| S3["3. ACCEPTED - Cyan Stepper"]:::accepted
+    S3 -->|"Food Ready"| S4["4. READY - Purple Pulse & Outbox"]:::ready
+    S4 -->|"Rider Accept + 5s GPS"| S5["5. PICKED_UP - Live Map Route"]:::picked
+    S5 -->|"Reached Dropoff"| S6["6. DELIVERED - Done & Capacity Freed"]:::delivered
+    S1 -.->|"Cancel"| S7["CANCELLED - Red Badge"]:::cancelled
+    S3 -.->|"Cancel + Refund"| S7
+    S4 -.->|"Cancel + Refund"| S7
 ```
 
 ---
