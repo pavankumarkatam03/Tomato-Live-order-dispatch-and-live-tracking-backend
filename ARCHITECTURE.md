@@ -114,7 +114,7 @@ sequenceDiagram
     end
 ```
 
-## Present Stage & Frontend UI Mapping
+## Order Lifecycle Stages
 
 ```mermaid
 flowchart LR
@@ -126,12 +126,12 @@ flowchart LR
     classDef delivered fill:#14532d,stroke:#22c55e,color:#dcfce7,stroke-width:2px
     classDef cancelled fill:#7f1d1d,stroke:#ef4444,color:#fee2e2,stroke-width:2px
 
-    S1["1. PLACED - Amber Badge"]:::placed -->|"Signed Webhook"| S2["2. PAID - Green Payment Badge"]:::paid
-    S2 -->|"Restaurant Accept"| S3["3. ACCEPTED - Cyan Stepper"]:::accepted
-    S3 -->|"Food Ready"| S4["4. READY - Purple Pulse & Outbox"]:::ready
-    S4 -->|"Rider Accept + 5s GPS"| S5["5. PICKED_UP - Live Map Route"]:::picked
-    S5 -->|"Reached Dropoff"| S6["6. DELIVERED - Done & Capacity Freed"]:::delivered
-    S1 -.->|"Cancel"| S7["CANCELLED - Red Badge"]:::cancelled
+    S1["1. PLACED"]:::placed -->|"Signed Webhook"| S2["2. PAID"]:::paid
+    S2 -->|"Restaurant Accept"| S3["3. ACCEPTED"]:::accepted
+    S3 -->|"Food Ready"| S4["4. READY"]:::ready
+    S4 -->|"Rider Accept + 5s GPS"| S5["5. PICKED_UP"]:::picked
+    S5 -->|"Reached Dropoff"| S6["6. DELIVERED"]:::delivered
+    S1 -.->|"Cancel"| S7["CANCELLED"]:::cancelled
     S3 -.->|"Cancel + Refund"| S7
     S4 -.->|"Cancel + Refund"| S7
 ```
