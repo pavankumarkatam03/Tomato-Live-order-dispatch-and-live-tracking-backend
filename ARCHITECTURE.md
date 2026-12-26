@@ -4,13 +4,13 @@
 
 ```mermaid
 flowchart TD
-    classDef client fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1.5px
-    classDef gateway fill:#7c2d12,stroke:#fb923c,color:#fff7ed,stroke-width:2px
-    classDef service fill:#1e3a8a,stroke:#60a5fa,color:#eff6ff,stroke-width:1.5px
-    classDef spatial fill:#065f46,stroke:#34d399,color:#ecfdf5,stroke-width:1.5px
-    classDef storage fill:#4c1d95,stroke:#a78bfa,color:#f5f3ff,stroke-width:2px
-    classDef worker fill:#831843,stroke:#f472b6,color:#fdf2f8,stroke-width:2px
-    classDef realtime fill:#0f766e,stroke:#2dd4bf,color:#f0fdfa,stroke-width:1.5px
+    classDef client fill:#f1f5f9,stroke:#64748b,color:#0f172a,stroke-width:1.5px
+    classDef gateway fill:#fff7ed,stroke:#ea580c,color:#0f172a,stroke-width:2px
+    classDef service fill:#eff6ff,stroke:#2563eb,color:#0f172a,stroke-width:1.5px
+    classDef spatial fill:#ecfdf5,stroke:#059669,color:#0f172a,stroke-width:1.5px
+    classDef storage fill:#f5f3ff,stroke:#7c3aed,color:#0f172a,stroke-width:2px
+    classDef worker fill:#fdf2f8,stroke:#db2777,color:#0f172a,stroke-width:2px
+    classDef realtime fill:#f0fdfa,stroke:#0d9488,color:#0f172a,stroke-width:1.5px
 
     Client["Clients: Customer, Restaurant, Rider, Ops"]:::client --> Gateway["HTTP & WebSocket Gateway - Rate Limiter, JWT, RBAC"]:::gateway
 
@@ -63,7 +63,7 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Frontend / Customer
+    actor C as Customer
     actor R as Restaurant
     participant API as Order & Offer API
     participant DB as SQLite WAL
@@ -71,60 +71,51 @@ sequenceDiagram
     actor D1 as Rider 1
     actor D2 as Rider 2
 
-    rect rgb(30, 58, 138)
-        Note over C,DB: Stage 1 - Idempotent Order & Signed Payment Gate
-        C->>API: POST /api/orders + Idempotency-Key
-        API->>DB: Insert order PLACED
-        API-->>C: 201 Created + SSE /track
-        API->>DB: POST /api/payments/webhook - HMAC verified
-        Note over DB: payment_status = SUCCEEDED
+    C->>API: POST /api/orders + Idempotency-Key
+    API->>DB: Insert order PLACED
+    API-->>C: 201 Created + SSE /track
+
+    API->>DB: POST /api/payments/webhook - HMAC verified
+    Note over DB: payment_status = SUCCEEDED
+
+    R->>API: POST /status ACCEPTED then READY
+    API->>DB: BEGIN IMMEDIATE - update READY + insert dispatch_jobs
+    API-->>R: 200 OK
+
+    W->>DB: Poll due dispatch_jobs
+    W->>DB: Create dispatch_offers with 30s TTL
+
+    par Concurrent Rider Accepts
+        D1->>API: POST /offers/id/accept
+    and
+        D2->>API: POST /offers/id/accept
     end
 
-    rect rgb(88, 28, 135)
-        Note over R,W: Stage 2 - Kitchen Prep & Transactional Outbox
-        R->>API: POST /status ACCEPTED then READY
-        API->>DB: BEGIN IMMEDIATE - update READY + insert dispatch_jobs
-        API-->>R: 200 OK immediately
-        W->>DB: Poll due dispatch_jobs
-        W->>DB: Create dispatch_offers with 30s TTL
+    API->>DB: BEGIN IMMEDIATE - UPDATE orders WHERE assigned_rider_id IS NULL
+    alt Rider 1 wins lock
+        API-->>D1: 200 OK - assigned & capacity +1
+        API-->>D2: 409 ORDER_ALREADY_ASSIGNED
+    else Accepted after 30s TTL
+        API-->>D1: 410 OFFER_EXPIRED - requeued to next rider
     end
 
-    rect rgb(131, 24, 67)
-        Note over D1,DB: Stage 3 - Parallel Accept Race
-        par Concurrent Rider Accepts
-            D1->>API: POST /offers/id/accept
-        and
-            D2->>API: POST /offers/id/accept
-        end
-        API->>DB: BEGIN IMMEDIATE - conditional UPDATE WHERE assigned_rider_id IS NULL
-        alt Rider 1 wins lock
-            API-->>D1: 200 OK - assigned and capacity incremented
-            API-->>D2: 409 ORDER_ALREADY_ASSIGNED
-        else Accepted after 30s TTL
-            API-->>D1: 410 OFFER_EXPIRED - requeued to next rider
-        end
-    end
-
-    rect rgb(15, 118, 110)
-        Note over D1,C: Stage 4 - Live Tracking & Frontend Updates
-        D1->>API: POST /riders/:id/location every 5s
-        API-->>C: SSE location_update + dynamic ETA
-        D1->>API: POST /status PICKED_UP then DELIVERED
-        API-->>C: SSE status_changed + rider moved to destination
-    end
+    D1->>API: POST /riders/:id/location every 5s
+    API-->>C: SSE location_update + dynamic ETA
+    D1->>API: POST /status PICKED_UP then DELIVERED
+    API-->>C: SSE status_changed + rider moved to destination
 ```
 
 ## Order Lifecycle Stages
 
 ```mermaid
 flowchart LR
-    classDef placed fill:#78350f,stroke:#f59e0b,color:#fef3c7,stroke-width:2px
-    classDef paid fill:#065f46,stroke:#10b981,color:#d1fae5,stroke-width:2px
-    classDef accepted fill:#164e63,stroke:#06b6d4,color:#cffafe,stroke-width:2px
-    classDef ready fill:#4c1d95,stroke:#a78bfa,color:#ede9fe,stroke-width:2px
-    classDef picked fill:#1e3a8a,stroke:#60a5fa,color:#dbeafe,stroke-width:2px
-    classDef delivered fill:#14532d,stroke:#22c55e,color:#dcfce7,stroke-width:2px
-    classDef cancelled fill:#7f1d1d,stroke:#ef4444,color:#fee2e2,stroke-width:2px
+    classDef placed fill:#fffbeb,stroke:#d97706,color:#0f172a,stroke-width:1.5px
+    classDef paid fill:#ecfdf5,stroke:#059669,color:#0f172a,stroke-width:1.5px
+    classDef accepted fill:#f0f9ff,stroke:#0284c7,color:#0f172a,stroke-width:1.5px
+    classDef ready fill:#f5f3ff,stroke:#7c3aed,color:#0f172a,stroke-width:1.5px
+    classDef picked fill:#eff6ff,stroke:#2563eb,color:#0f172a,stroke-width:1.5px
+    classDef delivered fill:#f0fdf4,stroke:#16a34a,color:#0f172a,stroke-width:2px
+    classDef cancelled fill:#fef2f2,stroke:#dc2626,color:#0f172a,stroke-width:1.5px
 
     S1["1. PLACED"]:::placed -->|"Signed Webhook"| S2["2. PAID"]:::paid
     S2 -->|"Restaurant Accept"| S3["3. ACCEPTED"]:::accepted
