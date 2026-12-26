@@ -50,6 +50,7 @@ export function createApp(configOverrides = {}) {
 
   const locationStore = createLocationStore({ db, config, hub });
   const authService = createAuthService({ db, config, locationStore });
+  authService.ensureBootstrapAdmin();
   const surgeService = createSurgeService({ db, locationStore });
 
   let dispatchWorker = null;
@@ -381,7 +382,9 @@ export function createApp(configOverrides = {}) {
     });
   });
 
-  router.get('/api/riders/nearby', async ({ url, res }) => {
+  router.get('/api/riders/nearby', async ({ req, url, res }) => {
+    const actor = authService.authenticate(req, url);
+    authService.requireRole(actor, ['admin', 'restaurant', 'rider']);
     const lat = Number(url.searchParams.get('lat') ?? config.defaultCityLat);
     const lng = Number(url.searchParams.get('lng') ?? config.defaultCityLng);
     const radiusKm = Math.min(50, Math.max(0.2, Number(url.searchParams.get('radius_km') ?? 5)));
@@ -429,23 +432,35 @@ export function createApp(configOverrides = {}) {
     sendJson(res, 200, result);
   });
 
-  // AI Support (M7 — grounded tool-calling)
+  // AI Support (M7 — grounded tool-calling & per-order history)
   router.post('/api/support/ask', async ({ req, url, body, res }) => {
     const actor = authService.authenticate(req, url, { required: false });
     const result = await supportService.ask({ body, actor });
     sendJson(res, 200, result);
   });
 
-  // Ops & Realtime Monitoring
-  router.get('/api/ops/overview', async ({ res }) => {
+  router.get('/api/support/history/:orderId', async ({ req, url, params, res }) => {
+    const actor = authService.authenticate(req, url, { required: !config.enableEvalHooks });
+    const result = supportService.getOrderSupportHistory({ orderId: params.orderId, actor });
+    sendJson(res, 200, result);
+  });
+
+  // Ops & Realtime Monitoring (Admin RBAC)
+  router.get('/api/ops/overview', async ({ req, url, res }) => {
+    const actor = authService.authenticate(req, url);
+    authService.requireRole(actor, ['admin']);
     sendJson(res, 200, buildOpsOverview());
   });
 
-  router.get('/api/ops/delays', async ({ res }) => {
+  router.get('/api/ops/delays', async ({ req, url, res }) => {
+    const actor = authService.authenticate(req, url);
+    authService.requireRole(actor, ['admin']);
     sendJson(res, 200, supportService.getOpsDelayReport());
   });
 
-  router.get('/api/ops/surge', async ({ url, res }) => {
+  router.get('/api/ops/surge', async ({ req, url, res }) => {
+    const actor = authService.authenticate(req, url);
+    authService.requireRole(actor, ['admin', 'restaurant', 'rider', 'customer']);
     const lat = url.searchParams.get('lat');
     const lng = url.searchParams.get('lng');
     if (lat !== null && lng !== null) {
@@ -458,7 +473,9 @@ export function createApp(configOverrides = {}) {
     });
   });
 
-  router.get('/api/ops/stream', async ({ req, res }) => {
+  router.get('/api/ops/stream', async ({ req, url, res }) => {
+    const actor = authService.authenticate(req, url);
+    authService.requireRole(actor, ['admin']);
     streamOpsEvents({ req, res, initialSnapshot: buildOpsOverview(), hub });
   });
 

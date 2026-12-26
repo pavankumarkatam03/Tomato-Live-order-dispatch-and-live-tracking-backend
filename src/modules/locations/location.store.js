@@ -29,6 +29,7 @@ export function createLocationStore({ db, config, hub }) {
   const historyQueue = [];
 
   const offlineAfterMs = config.riderOfflineAfterSeconds * 1000;
+  const historyRetentionMs = (config.locationHistoryRetentionHours || 24) * 3600 * 1000;
   let flushTimer = null;
   let sweepTimer = null;
   let onLocationUpdate = null;
@@ -338,6 +339,10 @@ export function createLocationStore({ db, config, hub }) {
         }
       });
     }
+
+    // Prune stale location history to keep SQLite WAL compact under 50k+ orders/day
+    const historyCutoff = now - historyRetentionMs;
+    db.prepare('DELETE FROM rider_location_history WHERE recorded_at < ?').run(historyCutoff);
 
     return wentOffline.length + staleRows.length;
   }

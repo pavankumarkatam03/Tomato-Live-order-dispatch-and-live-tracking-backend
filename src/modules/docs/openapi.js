@@ -97,6 +97,14 @@ export function buildOpenApiSpec(serverUrl = '') {
           responses: { '200': { description: 'Authenticated with JWT token' } },
         },
       },
+      '/api/auth/me': {
+        get: {
+          tags: ['Auth'],
+          summary: 'Get authenticated actor profile and role',
+          security: [{ bearerAuth: [] }],
+          responses: { '200': { description: 'Current user/actor' }, '401': { description: 'Unauthorized' } },
+        },
+      },
       '/api/orders': {
         post: {
           tags: ['Orders'],
@@ -202,6 +210,19 @@ export function buildOpenApiSpec(serverUrl = '') {
           responses: { '200': { description: 'Location ingested' } },
         },
       },
+      '/api/riders/nearby': {
+        get: {
+          tags: ['Riders'],
+          summary: 'Query online riders within radiusKm sorted by distance',
+          security: [{ bearerAuth: [] }],
+          parameters: [
+            { name: 'lat', in: 'query', required: false, schema: { type: 'number' } },
+            { name: 'lng', in: 'query', required: false, schema: { type: 'number' } },
+            { name: 'radius_km', in: 'query', required: false, schema: { type: 'number' } },
+          ],
+          responses: { '200': { description: 'Nearby online riders' } },
+        },
+      },
       '/api/riders/{id}/offers': {
         get: {
           tags: ['Dispatch'],
@@ -286,25 +307,48 @@ export function buildOpenApiSpec(serverUrl = '') {
           responses: { '200': { description: 'Grounded answer with tool_calls trace and delay_classification' } },
         },
       },
+      '/api/support/history/{orderId}': {
+        get: {
+          tags: ['AI Support'],
+          summary: 'Retrieve stored AI support conversation logs for a specific order',
+          security: [{ bearerAuth: [] }],
+          parameters: [{ name: 'orderId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': { description: 'Per-order support messages and tool call traces' },
+            '404': { description: 'Order not found' },
+          },
+        },
+      },
       '/api/ops/overview': {
         get: {
           tags: ['Ops'],
-          summary: 'Full realtime operations snapshot (orders, riders, surge zones, metrics)',
-          responses: { '200': { description: 'Ops snapshot' } },
+          summary: 'Full realtime operations snapshot (admin only)',
+          security: [{ bearerAuth: [] }],
+          responses: { '200': { description: 'Ops snapshot' }, '403': { description: 'Admin role required' } },
         },
       },
       '/api/ops/delays': {
         get: {
           tags: ['Ops'],
-          summary: 'Classified delay reasons across all active orders',
-          responses: { '200': { description: 'Delay breakdown' } },
+          summary: 'Classified delay reasons across all active orders (admin only)',
+          security: [{ bearerAuth: [] }],
+          responses: { '200': { description: 'Delay breakdown' }, '403': { description: 'Admin role required' } },
+        },
+      },
+      '/api/ops/surge': {
+        get: {
+          tags: ['Ops'],
+          summary: 'Live zone surge multipliers based on demand/supply ratio',
+          security: [{ bearerAuth: [] }],
+          responses: { '200': { description: 'Surge zones or point surge' } },
         },
       },
       '/api/ops/stream': {
         get: {
           tags: ['Realtime'],
-          summary: 'SSE global operations stream',
-          responses: { '200': { description: 'text/event-stream feed' } },
+          summary: 'SSE global operations stream (admin only)',
+          security: [{ bearerAuth: [] }],
+          responses: { '200': { description: 'text/event-stream feed' }, '403': { description: 'Admin role required' } },
         },
       },
     },

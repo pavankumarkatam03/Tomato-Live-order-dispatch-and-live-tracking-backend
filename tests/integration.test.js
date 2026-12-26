@@ -407,6 +407,14 @@ describe('Tomato Live — Full Integration & Concurrency Test Suite', () => {
     assert.equal(missingAi.status, 200);
     assert.equal(missingAi.data.found, false);
     assert.equal(missingAi.data.grounded_status, null);
+
+    // Per-order support history retrieves only that order's stored conversation
+    const histRes = await jsonReq(baseUrl, `/api/support/history/${order.id}`, { token: cust.token });
+    assert.equal(histRes.status, 200);
+    assert.equal(histRes.data.order_id, order.id);
+    assert.equal(histRes.data.messages.length, 1);
+    assert.equal(histRes.data.messages[0].question, 'Where is my order and why is it late?');
+    assert.ok(histRes.data.messages[0].tool_calls.length >= 4);
   });
 
   it('streams live SSE tracking & ETA updates on rider location pings (M5)', async () => {
@@ -537,7 +545,8 @@ describe('Tomato Live — Full Integration & Concurrency Test Suite', () => {
       );
     }
 
-    const overview = (await jsonReq(baseUrl, '/api/ops/overview')).data;
+    const adminToken = app.authService.createDemoAdminToken();
+    const overview = (await jsonReq(baseUrl, '/api/ops/overview', { token: adminToken })).data;
     assert.equal(overview.metrics.double_assignments, 0, 'ZERO double assignments required');
     assert.equal(overview.metrics.capacity_violations, 0, 'ZERO capacity violations required');
   });
@@ -633,15 +642,17 @@ describe('Tomato Live — Full Integration & Concurrency Test Suite', () => {
       await jsonReq(baseUrl, `/api/orders/${ord.id}/status`, { method: 'POST', token: rest.token, body: { status: 'ACCEPTED' } });
     }
 
-    const surgeRes = await jsonReq(baseUrl, `/api/ops/surge?lat=${lat}&lng=${lng}`);
+    const adminToken = app.authService.createDemoAdminToken();
+    const surgeRes = await jsonReq(baseUrl, `/api/ops/surge?lat=${lat}&lng=${lng}`, { token: adminToken });
     assert.equal(surgeRes.status, 200);
     assert.ok(surgeRes.data.multiplier >= 1.5, `Expected surge >= 1.5, got ${surgeRes.data.multiplier}`);
     assert.ok(surgeRes.headers.get('x-ratelimit-limit'));
     assert.ok(surgeRes.headers.get('x-ratelimit-remaining'));
   });
 
-  it('serves live WebSocket /ws channel handshake and events', async () => {
-    const wsUrl = baseUrl.replace('http://', 'ws://') + '/ws?channel=ops';
+  it('serves live WebSocket /ws channel handshake with admin RBAC', async () => {
+    const adminToken = app.authService.createDemoAdminToken();
+    const wsUrl = baseUrl.replace('http://', 'ws://') + `/ws?channel=ops&token=${encodeURIComponent(adminToken)}`;
     const ws = new WebSocket(wsUrl);
     const firstMsg = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('WS timeout')), 2000);
@@ -654,5 +665,115 @@ describe('Tomato Live — Full Integration & Concurrency Test Suite', () => {
     ws.close();
     assert.equal(firstMsg.event, 'connected');
     assert.equal(firstMsg.data.channel, 'ops');
+
+    // Unauthenticated WS connection must be rejected
+    const unauthWs = new WebSocket(baseUrl.replace('http://', 'ws://') + '/ws?channel=ops');
+    const rejected = await new Promise((resolve) => {
+      unauthWs.addEventListener('error', () => resolve(true));
+      unauthWs.addEventListener('close', () => resolve(true));
+    });
+    assert.equal(rejected, true);
+  });
+
+  it('enforces full role authorization, register/login, and full delivery + refund lifecycles', async () => {
+    // Admin self-registration must be blocked
+    const adminReg = await jsonReq(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: { role: 'admin', name: 'Hacker', email: 'hacker@tomato.test', password: 'password123' },
+    });
+    assert.equal(adminReg.status, 403);
+    assert.equal(adminReg.data.error.code, 'ADMIN_SELF_REGISTER_FORBIDDEN');
+
+    // Customer registration + login
+    const custReg = await jsonReq(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: { role: 'customer', name: 'Riya', email: 'riya@tomato.test', password: 'password123' },
+    });
+    assert.equal(custReg.status, 201);
+    assert.ok(custReg.data.token);
+
+    const custLogin = await jsonReq(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'riya@tomato.test', password: 'password123' },
+    });
+    assert.equal(custLogin.status, 200);
+    assert.ok(custLogin.data.token);
+
+    // Non-admin cannot access ops endpoints
+    const opsDenied = await jsonReq(baseUrl, '/api/ops/overview', { token: custLogin.data.token });
+    assert.equal(opsDenied.status, 403);
+
+    // Full delivery lifecycle: PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED
+    const lat = 12.42;
+    const lng = 77.05;
+    const actors = (
+      await jsonReq(baseUrl, '/api/eval/actors', {
+        method: 'POST',
+        body: { riders: 1, restaurants: 2, customers: 1, near: { lat, lng }, rider_capacity: 2 },
+      })
+    ).data;
+    const [rest1, rest2] = actors.restaurants;
+    const rider = actors.riders[0];
+
+    const order = (
+      await jsonReq(baseUrl, '/api/orders', {
+        method: 'POST',
+        token: custLogin.data.token,
+        headers: { 'Idempotency-Key': 'full_lifecycle_1' },
+        body: { restaurant_id: rest1.id, items: [{ name: 'Thali', qty: 1, price: 220 }] },
+      })
+    ).data;
+
+    const wh = JSON.stringify({ id: 'evt_full_1', type: 'payment.succeeded', data: { order_id: order.id, amount: order.total } });
+    await jsonReq(baseUrl, '/api/payments/webhook', { method: 'POST', body: wh, headers: { 'X-Signature': signWebhook(wh) } });
+
+    // Other restaurant cannot accept rest1's order
+    const wrongRest = await jsonReq(baseUrl, `/api/orders/${order.id}/status`, {
+      method: 'POST',
+      token: rest2.token,
+      body: { status: 'ACCEPTED' },
+    });
+    assert.equal(wrongRest.status, 403);
+
+    await jsonReq(baseUrl, `/api/orders/${order.id}/status`, { method: 'POST', token: rest1.token, body: { status: 'ACCEPTED' } });
+    await jsonReq(baseUrl, `/api/orders/${order.id}/status`, { method: 'POST', token: rest1.token, body: { status: 'READY' } });
+
+    app.dispatchWorker.drainQueue();
+    const offers = (await jsonReq(baseUrl, `/api/riders/${rider.id}/offers`, { token: rider.token })).data.offers;
+    assert.equal(offers.length, 1);
+    await jsonReq(baseUrl, `/api/riders/${rider.id}/offers/${offers[0].offer_id}/accept`, {
+      method: 'POST',
+      token: rider.token,
+      body: {},
+    });
+
+    // Restaurant cannot mark PICKED_UP
+    const restPickup = await jsonReq(baseUrl, `/api/orders/${order.id}/status`, {
+      method: 'POST',
+      token: rest1.token,
+      body: { status: 'PICKED_UP' },
+    });
+    assert.equal(restPickup.status, 403);
+
+    const pickedUp = await jsonReq(baseUrl, `/api/orders/${order.id}/status`, {
+      method: 'POST',
+      token: rider.token,
+      body: { status: 'PICKED_UP' },
+    });
+    assert.equal(pickedUp.status, 200);
+    assert.equal(pickedUp.data.status, 'PICKED_UP');
+    assert.equal(pickedUp.data.rider_location.lat, order.pickup.lat);
+    assert.equal(pickedUp.data.rider_location.lng, order.pickup.lng);
+
+    const delivered = await jsonReq(baseUrl, `/api/orders/${order.id}/status`, {
+      method: 'POST',
+      token: rider.token,
+      body: { status: 'DELIVERED' },
+    });
+    assert.equal(delivered.status, 200);
+    assert.equal(delivered.data.status, 'DELIVERED');
+    assert.equal(delivered.data.rider.active_orders, 0);
+    assert.equal(delivered.data.rider_location.lat, order.dropoff.lat);
+    assert.equal(delivered.data.rider_location.lng, order.dropoff.lng);
   });
 });

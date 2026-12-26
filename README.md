@@ -81,7 +81,6 @@ npm run simulate:fast
 | `RIDER_OFFLINE_AFTER_SECONDS` | `60` | Marks silent riders `OFFLINE` |
 | `OFFER_TIMEOUT_SECONDS` | `30` | Dispatch offer expiry window |
 | `RATE_LIMIT_ENABLED` | `true` | Sliding-window rate limiter toggle |
-| `GEMINI_API_KEY` | *(optional)* | Optional phrasing layer for tool-grounded AI support |
 
 ---
 
@@ -98,9 +97,21 @@ npm run simulate:fast
 - `POST /api/support/ask` — Tool-grounded AI support executing `get_order_status`, `get_payment_status`, `get_rider_location`, `get_dispatch_history`, and `classify_delay_reason`.
 
 ### WebSocket Realtime Channel (`/ws`)
-- Order tracking: `ws://host/ws?channel=order&order_id=<id>&token=<jwt>`
-- Global Ops stream: `ws://host/ws?channel=ops`
+- Order tracking: `ws://host/ws?channel=order&order_id=<id>&token=<jwt>` (requires customer/restaurant/rider owning order or admin)
+- Global Ops stream: `ws://host/ws?channel=ops&token=<jwt>` (requires `admin` role)
 - Client command: `{ "type": "subscribe_order", "order_id": "ord_..." }`
+
+### Role-Based Access Control (RBAC) Matrix
+| Endpoint | `customer` | `restaurant` | `rider` | `admin` |
+|---|---|---|---|---|
+| `POST /api/orders` | Own orders | ❌ | ❌ | ✅ |
+| `POST /api/orders/:id/status` | Cancel (`PLACED`/`ACCEPTED`) | `ACCEPTED`/`READY`/Cancel (own) | `PICKED_UP`/`DELIVERED` (assigned) | ✅ |
+| `POST /api/riders/:id/location` | ❌ | ❌ | Own rider ID | ✅ |
+| `GET /api/riders/:id/offers` & `accept`/`reject` | ❌ | ❌ | Own rider ID | ✅ |
+| `GET /api/riders/nearby` | ❌ | ✅ | ✅ | ✅ |
+| `GET /api/orders/:id` & `/track` | Own orders | Own restaurant | Assigned or pending offer | ✅ |
+| `GET /api/ops/overview`, `/delays`, `/stream` | ❌ | ❌ | ❌ | ✅ |
+| `POST /api/auth/register` | Self-register | Self-register | Self-register | ❌ (seeded via `ADMIN_EMAIL`/`ADMIN_PASSWORD`) |
 
 ### Evaluation Test Hooks
 1. `POST /api/eval/actors` (enabled by `ENABLE_EVAL_HOOKS=true`)

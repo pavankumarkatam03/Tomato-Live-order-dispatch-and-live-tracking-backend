@@ -9,7 +9,7 @@ import { haversineKm } from '../../utils/geo.js';
  * and builds answers strictly from those tool outputs — NEVER inventing an order status,
  * rider position, or ETA.
  */
-export function createSupportService({ db, config, locationStore, ordersService }) {
+export function createSupportService({ db, config, locationStore }) {
   function runTools(orderId) {
     const toolCalls = [];
 
@@ -334,73 +334,6 @@ export function createSupportService({ db, config, locationStore, ordersService 
     return parts.join(' ');
   }
 
-  async function maybeRefineWithGemini({ question, groundedAnswer, toolCalls, orderOut, riderOut, delay }) {
-    if (!config.geminiApiKey) return { text: null, model: null, error: 'not_configured' };
-
-    const modelsToTry = [
-      config.geminiModel || 'gemini-3.5-flash-lite',
-      'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
-      'gemini-flash-lite-latest',
-    ].filter((m, i, arr) => arr.indexOf(m) === i);
-
-    const prompt = [
-      'You are Tomato Live AI Support, a helpful, concise real-time food delivery assistant.',
-      'Answer the customer directly based on their question and the exact completed stages of their order.',
-      `CRITICAL GROUNDING RULES:`,
-      `- The exact current order status MUST be explicitly named as "${orderOut.status}".`,
-      `- Completed stages so far: ${orderOut.completed_stages.join(' -> ')}.`,
-      `- Next expected stage: ${orderOut.next_stage || 'NONE (terminal state)'}.`,
-      `- Never invent a status, rider name, ETA, distance, or refund promise not present in the tool outputs.`,
-      `- If the customer asks "why is it late?" or about delays, reference the real delay classification (${delay.category}) and explanation.`,
-      `- Keep the reply warm, natural, and crisp (2-4 short sentences max). Include live ETA in minutes if not delivered/cancelled.`,
-      '',
-      `Customer question: ${question}`,
-      `Live rider snapshot: ${JSON.stringify(riderOut)}`,
-      `Full verified tool outputs: ${JSON.stringify(toolCalls)}`,
-      `Verified baseline facts: ${groundedAnswer}`,
-    ].join('\n');
-
-    let lastErr = null;
-    for (const model of modelsToTry) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': config.geminiApiKey,
-            },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts: [{ text: prompt }] }],
-              generationConfig: { temperature: 0.2, maxOutputTokens: 220 },
-            }),
-            signal: AbortSignal.timeout(7000),
-          },
-        );
-        if (!res.ok) {
-          lastErr = `http_${res.status}_${model}`;
-          continue;
-        }
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts
-          ?.map((p) => p.text || '')
-          .join('')
-          .trim();
-        // Safety guardrail: must actually mention real order status to prevent hallucinated state
-        if (text && text.toUpperCase().includes(orderOut.status)) {
-          return { text, model, error: null };
-        }
-        lastErr = `guardrail_rejected_${model}`;
-      } catch (err) {
-        lastErr = err?.name === 'TimeoutError' ? `timeout_${model}` : `network_${model}`;
-      }
-    }
-
-    return { text: null, model: null, error: lastErr };
-  }
-
   async function ask({ body, actor }) {
     const question = typeof body.question === 'string' && body.question.trim()
       ? body.question.trim()
@@ -420,15 +353,20 @@ export function createSupportService({ db, config, locationStore, ordersService 
       );
     }
 
-    // Access check if authenticated as non-admin customer
+    // Access check: require auth for existing orders in production, and enforce ownership for non-admins
     const rawOrder = db.prepare('SELECT customer_id, restaurant_id, assigned_rider_id FROM orders WHERE id = ?').get(orderId);
-    if (rawOrder && actor && actor.role !== 'admin') {
-      const allowed =
-        (actor.role === 'customer' && rawOrder.customer_id === actor.userId) ||
-        (actor.role === 'restaurant' && rawOrder.restaurant_id === actor.restaurantId) ||
-        (actor.role === 'rider' && rawOrder.assigned_rider_id === actor.riderId);
-      if (!allowed) {
-        throw Errors.forbidden('You can only ask support about your own orders');
+    if (rawOrder) {
+      if (!actor && !config.enableEvalHooks) {
+        throw Errors.unauthorized('Authentication required to query order support');
+      }
+      if (actor && actor.role !== 'admin') {
+        const allowed =
+          (actor.role === 'customer' && rawOrder.customer_id === actor.userId) ||
+          (actor.role === 'restaurant' && rawOrder.restaurant_id === actor.restaurantId) ||
+          (actor.role === 'rider' && rawOrder.assigned_rider_id === actor.riderId);
+        if (!allowed) {
+          throw Errors.forbidden('You can only ask support about your own orders');
+        }
       }
     }
 
@@ -446,16 +384,7 @@ export function createSupportService({ db, config, locationStore, ordersService 
       };
     }
 
-    const baseAnswer = composeGroundedAnswer({ question, ...result });
-    const llmResult = await maybeRefineWithGemini({
-      question,
-      groundedAnswer: baseAnswer,
-      toolCalls: result.toolCalls,
-      orderOut: result.orderOut,
-      riderOut: result.riderOut,
-      delay: result.delay,
-    });
-    const finalAnswer = llmResult.text || baseAnswer;
+    const finalAnswer = composeGroundedAnswer({ question, ...result });
 
     // Persist ops delay classification on the order row
     db.prepare('UPDATE orders SET delay_reason = ? WHERE id = ?').run(
@@ -490,8 +419,7 @@ export function createSupportService({ db, config, locationStore, ordersService 
       answer: finalAnswer,
       delay_classification: result.delay,
       tool_calls: result.toolCalls,
-      source: llmResult.text ? `gemini:${llmResult.model}` : 'deterministic_tool_grounding',
-      ...(llmResult.text ? {} : { gemini_fallback_reason: llmResult.error }),
+      source: 'deterministic_tool_grounding',
     };
   }
 
@@ -527,8 +455,60 @@ export function createSupportService({ db, config, locationStore, ordersService 
     };
   }
 
+  function getOrderSupportHistory({ orderId, actor }) {
+    const rawOrder = db
+      .prepare('SELECT id, customer_id, restaurant_id, assigned_rider_id FROM orders WHERE id = ?')
+      .get(orderId);
+    if (!rawOrder) {
+      throw Errors.notFound('Order', 'ORDER_NOT_FOUND');
+    }
+    if (!actor && !config.enableEvalHooks) {
+      throw Errors.unauthorized('Authentication required to view order support history');
+    }
+    if (actor && actor.role !== 'admin') {
+      const allowed =
+        (actor.role === 'customer' && rawOrder.customer_id === actor.userId) ||
+        (actor.role === 'restaurant' && rawOrder.restaurant_id === actor.restaurantId) ||
+        (actor.role === 'rider' && rawOrder.assigned_rider_id === actor.riderId);
+      if (!allowed) {
+        throw Errors.forbidden('You can only view support history for your own orders');
+      }
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT id, order_id, user_id, question, answer, delay_category, tool_calls_json, created_at
+         FROM support_logs
+         WHERE order_id = ?
+         ORDER BY created_at ASC`,
+      )
+      .all(orderId);
+
+    return {
+      order_id: orderId,
+      messages: rows.map((r) => {
+        let toolCalls = [];
+        try {
+          toolCalls = JSON.parse(r.tool_calls_json || '[]');
+        } catch {
+          toolCalls = [];
+        }
+        return {
+          id: r.id,
+          order_id: r.order_id,
+          question: r.question,
+          answer: r.answer,
+          delay_category: r.delay_category,
+          tool_calls: toolCalls,
+          created_at: r.created_at,
+        };
+      }),
+    };
+  }
+
   return {
     ask,
+    getOrderSupportHistory,
     getOpsDelayReport,
   };
 }

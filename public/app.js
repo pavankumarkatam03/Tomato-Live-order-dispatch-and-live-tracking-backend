@@ -109,6 +109,9 @@ async function bootstrap() {
     state.adminToken = data.admin_token;
     state.sampleCustomerId = data.sample_customer_id;
     applyOverview(data.overview);
+    if (state.selectedOrderId) {
+      loadSupportHistory(state.selectedOrderId);
+    }
     connectOpsStream();
     refreshDelays();
   } catch (err) {
@@ -146,7 +149,8 @@ async function refreshOverview() {
 
 function connectOpsStream() {
   if (state.opsStream) state.opsStream.close();
-  const es = new EventSource('/api/ops/stream');
+  const tokenParam = state.adminToken ? `?token=${encodeURIComponent(state.adminToken)}` : '';
+  const es = new EventSource(`/api/ops/stream${tokenParam}`);
   state.opsStream = es;
 
   es.onopen = () => {
@@ -418,8 +422,12 @@ async function renderRiderConsole() {
       <div>
         <div style="font-weight:700;font-size:15px;">${rider.name} ${statusBadge(rider.status)}</div>
         <div class="mono" style="color:var(--muted);margin-top:3px;">${rider.id} · Load ${rider.active_orders}/${rider.capacity} · ${rider.total_deliveries} deliveries</div>
+        <div class="mono" style="color:var(--muted);margin-top:3px;font-size:11px;">GPS: ${rider.lat != null && rider.lng != null ? `${rider.lat.toFixed(5)}, ${rider.lng.toFixed(5)}` : 'No GPS yet'}${rider.seconds_since_ping != null ? ` (${rider.seconds_since_ping}s ago)` : ''}</div>
       </div>
-      <button class="btn btn-mini btn-green" id="btnRiderPing">Send GPS Ping</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-mini btn-green" id="btnRiderPing">Send GPS Ping</button>
+        <button class="btn btn-mini btn-ghost" id="btnRiderBrowserGps">Use Browser GPS</button>
+      </div>
     </div>`;
 
   $('btnRiderPing').addEventListener('click', async () => {
@@ -439,6 +447,36 @@ async function renderRiderConsole() {
     } catch (err) {
       toast(err.message, 'err');
     }
+  });
+
+  $('btnRiderBrowserGps').addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      toast('Browser Geolocation is not supported here', 'err');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await api(`/api/riders/${rider.id}/location`, {
+            method: 'POST',
+            body: {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              speed_mps: pos.coords.speed ?? 0,
+              heading: pos.coords.heading ?? null,
+            },
+          });
+          toast(`Live browser GPS sent for ${rider.name}`);
+          refreshOverview();
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      },
+      (err) => {
+        toast(`Browser GPS unavailable: ${err.message}`, 'err');
+      },
+      { enableHighAccuracy: true, timeout: 8000 },
+    );
   });
 
   const activeBox = $('riderActiveOrders');
@@ -583,6 +621,7 @@ function subscribeOrderTracking(orderId) {
     state.orderStream = null;
   }
   if (!orderId || !state.adminToken) return;
+  loadSupportHistory(orderId);
   const es = new EventSource(`/api/orders/${orderId}/track?token=${encodeURIComponent(state.adminToken)}`);
   state.orderStream = es;
 
@@ -664,8 +703,16 @@ function renderTrackedOrder() {
     <div class="track-meta-grid">
       <div class="meta-tile"><label>Assigned Rider</label><strong>${o.rider?.name || o.assigned_rider_id || 'Awaiting dispatch'}</strong></div>
       <div class="meta-tile"><label>Order Total</label><strong>₹${Number(o.total).toFixed(2)} (${o.surge_multiplier}x surge)</strong></div>
-      <div class="meta-tile"><label>Rider Live GPS</label><strong>${o.rider_location ? `${o.rider_location.lat.toFixed(4)}, ${o.rider_location.lng.toFixed(4)}` : 'Waiting for ping'}</strong></div>
+      <div class="meta-tile"><label>Rider Live GPS</label><strong>${o.rider_location ? `${o.rider_location.lat.toFixed(5)}, ${o.rider_location.lng.toFixed(5)} (${o.rider_location.status || 'ONLINE'})` : 'No rider assigned yet'}</strong></div>
       <div class="meta-tile"><label>Rider Speed</label><strong>${o.rider_location ? `${Math.round((o.rider_location.speed_mps || 0) * 3.6)} km/h` : '—'}</strong></div>
+    </div>
+
+    <div class="track-map-wrap">
+      <canvas class="track-map-canvas" id="trackMiniMap"></canvas>
+      <div class="track-map-bar">
+        <span><strong style="color:#ff4452;">●</strong> Pickup &nbsp; <strong style="color:#38bdf8;">●</strong> Dropoff &nbsp; <strong style="color:#1fd183;">●</strong> Rider Live GPS</span>
+        ${o.assigned_rider_id && !['DELIVERED', 'CANCELLED'].includes(o.status) ? `<button class="btn btn-mini btn-green" id="btnTrackPingRider">Move Rider Ping</button>` : ''}
+      </div>
     </div>
 
     <div class="section-subtitle" style="padding:0 0 8px;">Audit Timeline</div>
@@ -682,6 +729,101 @@ function renderTrackedOrder() {
         )
         .join('')}
     </div>`;
+
+  renderTrackMiniMap(o);
+
+  const pingBtn = $('btnTrackPingRider');
+  if (pingBtn && o.assigned_rider_id) {
+    pingBtn.addEventListener('click', async () => {
+      const target = o.status === 'PICKED_UP' ? o.dropoff : o.pickup;
+      const currLat = o.rider_location?.lat ?? o.pickup.lat - 0.006;
+      const currLng = o.rider_location?.lng ?? o.pickup.lng - 0.006;
+      const nextLat = currLat + (target.lat - currLat) * 0.35;
+      const nextLng = currLng + (target.lng - currLng) * 0.35;
+      try {
+        await api(`/api/riders/${o.assigned_rider_id}/location`, {
+          method: 'POST',
+          body: { lat: nextLat, lng: nextLng, speed_mps: 9.2 },
+        });
+        toast('Rider GPS ping sent — live ETA updated');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+  }
+}
+
+function renderTrackMiniMap(o) {
+  const canvas = $('trackMiniMap');
+  if (!canvas || !o) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const w = rect.width;
+  const h = rect.height;
+  ctx.fillStyle = '#090c11';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < w; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+  for (let y = 0; y < h; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+
+  const pts = [o.pickup, o.dropoff];
+  if (o.rider_location && Number.isFinite(o.rider_location.lat) && Number.isFinite(o.rider_location.lng)) {
+    pts.push({ lat: o.rider_location.lat, lng: o.rider_location.lng });
+  }
+  let minLat = Math.min(...pts.map((p) => p.lat));
+  let maxLat = Math.max(...pts.map((p) => p.lat));
+  let minLng = Math.min(...pts.map((p) => p.lng));
+  let maxLng = Math.max(...pts.map((p) => p.lng));
+  const padLat = Math.max(0.004, (maxLat - minLat) * 0.35);
+  const padLng = Math.max(0.006, (maxLng - minLng) * 0.35);
+  minLat -= padLat; maxLat += padLat; minLng -= padLng; maxLng += padLng;
+
+  const project = (lat, lng) => ({
+    x: ((lng - minLng) / (maxLng - minLng)) * (w - 40) + 20,
+    y: h - (((lat - minLat) / (maxLat - minLat)) * (h - 36) + 18),
+  });
+
+  const pPick = project(o.pickup.lat, o.pickup.lng);
+  const pDrop = project(o.dropoff.lat, o.dropoff.lng);
+
+  // Dashed pickup -> dropoff planned path
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(pPick.x, pPick.y); ctx.lineTo(pDrop.x, pDrop.y); ctx.stroke();
+  ctx.restore();
+
+  if (o.rider_location && Number.isFinite(o.rider_location.lat)) {
+    const pRider = project(o.rider_location.lat, o.rider_location.lng);
+    const target = o.status === 'PICKED_UP' ? pDrop : pPick;
+    ctx.strokeStyle = '#1fd183';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(pRider.x, pRider.y); ctx.lineTo(target.x, target.y); ctx.stroke();
+
+    ctx.fillStyle = 'rgba(31,209,131,0.22)';
+    ctx.beginPath(); ctx.arc(pRider.x, pRider.y, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#1fd183';
+    ctx.beginPath(); ctx.arc(pRider.x, pRider.y, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+
+  ctx.fillStyle = '#ff4452';
+  ctx.beginPath(); ctx.arc(pPick.x, pPick.y, 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath(); ctx.arc(pDrop.x, pDrop.y, 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
 }
 
 // ==========================================
@@ -1019,10 +1161,83 @@ function formatAiText(text) {
     .replace(/\n/g, '<br>');
 }
 
+function appendAiBotMessage({ answer, delayCategory, isDelayed, groundedStatus, completedStages, toolCalls }) {
+  const chat = $('chatMessages');
+  const stagesText = Array.isArray(completedStages) && completedStages.length
+    ? completedStages.join(' → ')
+    : '';
+  const bMsg = document.createElement('div');
+  bMsg.className = 'msg msg-bot';
+  bMsg.innerHTML = `
+    <div class="msg-text">${formatAiText(answer)}</div>
+    ${delayCategory ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+      <span class="badge ${isDelayed ? 'badge-amber' : 'badge-green'}">${delayCategory}</span>
+      <span class="badge badge-cyan">Tool Grounded</span>
+      ${groundedStatus ? `<span class="mono" style="font-size:11px;color:var(--muted);">status=${groundedStatus}</span>` : ''}
+    </div>` : ''}
+    ${stagesText ? `<div class="mono" style="margin-top:5px;font-size:10.5px;color:var(--muted);">Completed: ${stagesText}</div>` : ''}
+    <details class="tool-trace">
+      <summary>Inspect ${(toolCalls || []).length} live tool calls</summary>
+      <pre style="margin:6px 0 0;overflow-x:auto;">${JSON.stringify(toolCalls || [], null, 2)}</pre>
+    </details>`;
+  chat.appendChild(bMsg);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+async function loadSupportHistory(orderId) {
+  const chat = $('chatMessages');
+  const badge = $('aiOrderBadge');
+  if (badge) badge.textContent = orderId || 'No order';
+  chat.innerHTML = '';
+
+  if (!orderId) {
+    chat.innerHTML = `<div class="msg msg-bot"><div class="msg-text">Select an order to view or ask its support history.</div></div>`;
+    return;
+  }
+
+  try {
+    const { data } = await api(`/api/support/history/${encodeURIComponent(orderId)}`);
+    // Guard against stale async response if user clicked another order mid-fetch
+    if (state.selectedOrderId !== orderId) return;
+
+    const messages = data.messages || [];
+    if (messages.length === 0) {
+      chat.innerHTML = `<div class="msg msg-bot"><div class="msg-text">Support assistant ready for <strong>${orderId}</strong>. Ask "Where is my order?" or "Why is it late?" — responses are saved per order.</div></div>`;
+      return;
+    }
+
+    for (const m of messages) {
+      const uMsg = document.createElement('div');
+      uMsg.className = 'msg msg-user';
+      uMsg.textContent = m.question;
+      chat.appendChild(uMsg);
+
+      const orderStatusTool = (m.tool_calls || []).find((t) => t.tool === 'get_order_status')?.output;
+      const delayTool = (m.tool_calls || []).find((t) => t.tool === 'classify_delay_reason')?.output;
+      appendAiBotMessage({
+        answer: m.answer,
+        delayCategory: m.delay_category || delayTool?.category,
+        isDelayed: Boolean(delayTool?.is_delayed),
+        groundedStatus: orderStatusTool?.status || null,
+        completedStages: orderStatusTool?.completed_stages || [],
+        toolCalls: m.tool_calls || [],
+      });
+    }
+  } catch {
+    if (state.selectedOrderId === orderId) {
+      chat.innerHTML = `<div class="msg msg-bot"><div class="msg-text">Support assistant ready for <strong>${orderId}</strong>.</div></div>`;
+    }
+  }
+}
+
 // AI Support Chat
 async function sendAiQuestion(question) {
   const orderId = state.selectedOrderId;
   const chat = $('chatMessages');
+  const emptyPrompt = chat.querySelector('.msg-bot:only-child');
+  if (emptyPrompt && emptyPrompt.textContent.includes('Support assistant ready for')) {
+    chat.innerHTML = '';
+  }
   const uMsg = document.createElement('div');
   uMsg.className = 'msg msg-user';
   uMsg.textContent = question;
@@ -1034,26 +1249,14 @@ async function sendAiQuestion(question) {
       method: 'POST',
       body: { order_id: orderId, question },
     });
-    const isGemini = String(data.source || '').startsWith('gemini:');
-    const stagesText = Array.isArray(data.completed_stages) && data.completed_stages.length
-      ? data.completed_stages.join(' → ')
-      : '';
-    const bMsg = document.createElement('div');
-    bMsg.className = 'msg msg-bot';
-    bMsg.innerHTML = `
-      <div class="msg-text">${formatAiText(data.answer)}</div>
-      ${data.delay_classification ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
-        <span class="badge ${data.delay_classification.is_delayed ? 'badge-amber' : 'badge-green'}">${data.delay_classification.category}</span>
-        <span class="badge ${isGemini ? 'badge-purple' : 'badge-cyan'}">${isGemini ? 'Gemini Live' : 'Tool Grounded'}</span>
-        <span class="mono" style="font-size:11px;color:var(--muted);">status=${data.grounded_status ?? 'NOT_FOUND'}</span>
-      </div>` : ''}
-      ${stagesText ? `<div class="mono" style="margin-top:5px;font-size:10.5px;color:var(--muted);">Completed: ${stagesText}</div>` : ''}
-      <details class="tool-trace">
-        <summary>Inspect ${(data.tool_calls || []).length} live tool calls</summary>
-        <pre style="margin:6px 0 0;overflow-x:auto;">${JSON.stringify(data.tool_calls, null, 2)}</pre>
-      </details>`;
-    chat.appendChild(bMsg);
-    chat.scrollTop = chat.scrollHeight;
+    appendAiBotMessage({
+      answer: data.answer,
+      delayCategory: data.delay_classification?.category,
+      isDelayed: data.delay_classification?.is_delayed,
+      groundedStatus: data.grounded_status ?? 'NOT_FOUND',
+      completedStages: data.completed_stages,
+      toolCalls: data.tool_calls,
+    });
   } catch (err) {
     const bMsg = document.createElement('div');
     bMsg.className = 'msg msg-bot';

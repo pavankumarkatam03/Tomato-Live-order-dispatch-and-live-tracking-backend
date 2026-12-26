@@ -69,12 +69,17 @@ function decodeFrames(buffer) {
 /**
  * Zero-dependency RFC 6455 WebSocket server mounted at `/ws`.
  * Query params:
- *   - `/ws?channel=order&order_id=<id>&token=<jwt>`
- *   - `/ws?channel=ops`
+ *   - `/ws?channel=order&order_id=<id>&token=<jwt>` (requires customer/restaurant/rider owning order or admin)
+ *   - `/ws?channel=ops&token=<jwt>` (requires admin JWT)
  * Also supports JSON commands from client: `{ "type": "subscribe_order", "order_id": "..." }`
  */
 export function attachWebSocketServer({ server, hub, ordersService, authService }) {
   const clients = new Set();
+
+  function rejectUpgrade(socket, statusLine, message) {
+    socket.write(`HTTP/1.1 ${statusLine}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${message}`);
+    socket.destroy();
+  }
 
   server.on('upgrade', (req, socket) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -85,9 +90,57 @@ export function attachWebSocketServer({ server, hub, ordersService, authService 
 
     const key = req.headers['sec-websocket-key'];
     if (!key) {
-      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
-      socket.destroy();
+      rejectUpgrade(socket, '400 Bad Request', 'Missing Sec-WebSocket-Key');
       return;
+    }
+
+    const channel = url.searchParams.get('channel') || 'ops';
+    const orderId = url.searchParams.get('order_id');
+    const authHeader = req.headers.authorization;
+    const token = url.searchParams.get('token');
+
+    let actor = null;
+    try {
+      actor = authService.authenticate(
+        { headers: authHeader ? { authorization: authHeader } : token ? { authorization: `Bearer ${token}` } : {} },
+        url,
+        { required: true },
+      );
+    } catch {
+      rejectUpgrade(socket, '401 Unauthorized', 'Valid JWT required for WebSocket connection');
+      return;
+    }
+
+    if (channel === 'ops' && actor.role !== 'admin') {
+      rejectUpgrade(socket, '403 Forbidden', 'Admin role required for ops WebSocket channel');
+      return;
+    }
+
+    if (channel !== 'ops' && channel !== 'order') {
+      rejectUpgrade(socket, '400 Bad Request', 'Invalid channel. Use ops or order');
+      return;
+    }
+
+    let initialOrder = null;
+    if (channel === 'order') {
+      if (!orderId) {
+        rejectUpgrade(socket, '400 Bad Request', 'order_id is required for order channel');
+        return;
+      }
+      try {
+        initialOrder = ordersService.getOrderById(orderId, actor);
+      } catch (err) {
+        if (err.status === 403) {
+          rejectUpgrade(socket, '403 Forbidden', err.message);
+          return;
+        }
+        if (err.status === 404) {
+          rejectUpgrade(socket, '404 Not Found', err.message);
+          return;
+        }
+        rejectUpgrade(socket, '400 Bad Request', err.message);
+        return;
+      }
     }
 
     const acceptKey = crypto
@@ -126,29 +179,9 @@ export function attachWebSocketServer({ server, hub, ordersService, authService 
       if (!socket.destroyed) socket.destroy();
     };
 
-    const channel = url.searchParams.get('channel') || 'ops';
-    const orderId = url.searchParams.get('order_id');
-    const token = url.searchParams.get('token');
-
-    let actor = null;
-    if (token) {
-      try {
-        actor = authService.authenticate({ headers: { authorization: `Bearer ${token}` } }, url, {
-          required: false,
-        });
-      } catch {
-        actor = null;
-      }
-    }
-
-    if (channel === 'order' && orderId) {
-      try {
-        const order = ordersService.getOrderById(orderId, actor, { bypassAuth: !actor });
-        sendJson('snapshot', order);
-        unsubscribers.push(hub.subscribeOrder(orderId, (ev, data) => sendJson(ev, data)));
-      } catch (err) {
-        sendJson('error', { code: err.code || 'NOT_FOUND', message: err.message });
-      }
+    if (channel === 'order' && initialOrder) {
+      sendJson('snapshot', initialOrder);
+      unsubscribers.push(hub.subscribeOrder(initialOrder.id, (ev, data) => sendJson(ev, data)));
     } else if (channel === 'ops') {
       sendJson('connected', { channel: 'ops' });
       unsubscribers.push(hub.subscribeOps((ev, data) => sendJson(ev, data)));
@@ -173,11 +206,15 @@ export function attachWebSocketServer({ server, hub, ordersService, authService 
           try {
             const parsed = JSON.parse(msg.text);
             if (parsed.type === 'subscribe_order' && parsed.order_id) {
-              const order = ordersService.getOrderById(parsed.order_id, actor, { bypassAuth: !actor });
-              sendJson('snapshot', order);
-              unsubscribers.push(
-                hub.subscribeOrder(parsed.order_id, (ev, data) => sendJson(ev, data)),
-              );
+              try {
+                const order = ordersService.getOrderById(parsed.order_id, actor);
+                sendJson('snapshot', order);
+                unsubscribers.push(
+                  hub.subscribeOrder(parsed.order_id, (ev, data) => sendJson(ev, data)),
+                );
+              } catch (err) {
+                sendJson('error', { code: err.code || 'FORBIDDEN', message: err.message });
+              }
             } else if (parsed.type === 'ping') {
               sendJson('pong', { ts: Date.now() });
             }

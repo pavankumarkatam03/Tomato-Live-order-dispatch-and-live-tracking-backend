@@ -61,13 +61,29 @@ export function createAuthService({ db, config, locationStore }) {
   }
 
   function registerUser(body) {
-    const role = requireNonEmptyString(body.role || 'customer', 'role', 20);
+    const role = requireNonEmptyString(body.role || 'customer', 'role', 20).toLowerCase();
     if (!['customer', 'restaurant', 'rider', 'admin'].includes(role)) {
       throw Errors.badRequest('VALIDATION_ERROR', 'role must be customer, restaurant, rider, or admin');
     }
+    if (role === 'admin') {
+      throw Errors.forbidden(
+        'Self-registration as admin is not permitted. Provision admins via ADMIN_EMAIL/ADMIN_PASSWORD.',
+        'ADMIN_SELF_REGISTER_FORBIDDEN',
+      );
+    }
     const name = requireNonEmptyString(body.name || `${role} user`, 'name', 100);
     const email = body.email ? requireNonEmptyString(body.email, 'email', 160).toLowerCase() : null;
-    const password = body.password ? String(body.password) : null;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw Errors.badRequest('VALIDATION_ERROR', 'email must be a valid email address', { field: 'email' });
+    }
+    const password = body.password !== undefined && body.password !== null ? String(body.password) : null;
+    if (email && (!password || password.length < 8)) {
+      throw Errors.badRequest(
+        'VALIDATION_ERROR',
+        'password must be at least 8 characters when registering with email',
+        { field: 'password' },
+      );
+    }
     const passwordHash = password ? hashPassword(password) : null;
     const now = Date.now();
     const userId = shortId(role.slice(0, 4));
@@ -259,6 +275,19 @@ export function createAuthService({ db, config, locationStore }) {
     return { riders, restaurants, customers };
   }
 
+  function ensureBootstrapAdmin() {
+    if (!config.adminEmail || !config.adminPassword) return null;
+    const email = config.adminEmail.trim().toLowerCase();
+    const existing = db.prepare('SELECT id, role, email FROM users WHERE email = ?').get(email);
+    if (existing) return existing;
+    const userId = shortId('adm');
+    const now = Date.now();
+    db.prepare(
+      'INSERT INTO users (id, role, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(userId, 'admin', config.adminName || 'Ops Commander', email, hashPassword(config.adminPassword), now);
+    return { id: userId, role: 'admin', email };
+  }
+
   function createDemoAdminToken() {
     return signJwt({ sub: 'admin_console', role: 'admin', name: 'Ops Commander' }, config.jwtSecret);
   }
@@ -269,6 +298,7 @@ export function createAuthService({ db, config, locationStore }) {
     registerUser,
     login,
     createEvalActors,
+    ensureBootstrapAdmin,
     createDemoAdminToken,
   };
 }

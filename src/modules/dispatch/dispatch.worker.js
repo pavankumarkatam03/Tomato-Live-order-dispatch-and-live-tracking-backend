@@ -73,13 +73,14 @@ export function createDispatchWorker({ db, config, locationStore, surgeService, 
     const angleDiff = angleDiffDegrees(b1, b2);
 
     const pickupClose = pickupDistKm <= config.dispatchBatchMaxPickupKm;
-    const dropoffCompatible = dropoffDistKm <= config.dispatchBatchMaxDropoffKm || angleDiff <= 55;
+    const dropoffClose = dropoffDistKm <= config.dispatchBatchMaxDropoffKm;
+    const sameDirection = angleDiff <= 45;
 
-    if (pickupClose && dropoffCompatible) {
+    if (pickupClose && dropoffClose && sameDirection) {
       return {
         eligible: true,
         batchOrderId: activeOrder.id,
-        scoreBonus: 0.45, // Slightly prefers batching aligned route during high demand
+        scoreBonus: 0.45,
       };
     }
 
@@ -160,9 +161,12 @@ export function createDispatchWorker({ db, config, locationStore, surgeService, 
         // If rider already has 1 active order, only pick them when batching-eligible
         if (rRow.active_orders > 0 && !batchCheck.eligible) continue;
 
-        // Score: lower is better (distance km minus surge batching incentive)
-        const surgeBatchWeight = surge.multiplier >= 1.25 ? 1.4 : 0.7;
-        const score = n.distanceKm - batchCheck.scoreBonus * surgeBatchWeight + pendingCnt * 0.6;
+        // Score: lower is better. Prefer idle riders (active_orders === 0) first;
+        // only batch a 2nd same-route order onto a busy rider when no idle rider is closer
+        // or during high surge.
+        const busyPenalty = rRow.active_orders > 0 ? (surge.multiplier >= 1.25 ? 0.3 : 2.0) : 0;
+        const surgeBatchDiscount = batchCheck.eligible && surge.multiplier >= 1.25 ? batchCheck.scoreBonus : 0;
+        const score = n.distanceKm + busyPenalty - surgeBatchDiscount + pendingCnt * 0.6;
         candidates.push({
           riderId: n.riderId,
           distanceKm: n.distanceKm,

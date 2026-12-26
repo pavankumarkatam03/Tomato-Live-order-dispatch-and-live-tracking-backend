@@ -20,6 +20,7 @@ const NUM_RIDERS = Number(getArg('riders', 100));
 const NUM_ORDERS = Number(getArg('orders', 200));
 const RIDER_CAPACITY = Number(getArg('capacity', 2));
 const WEBHOOK_SECRET = String(getArg('secret', process.env.PAYMENT_WEBHOOK_SECRET || 'whsec_aiopen_r2_test'));
+const ADMIN_TOKEN_ARG = getArg('token', process.env.ADMIN_TOKEN || null);
 const FAST_MODE = args.includes('--fast');
 const CENTER = { lat: 12.9716, lng: 77.5946 };
 
@@ -214,7 +215,15 @@ async function main() {
   stopPings = true;
   clearInterval(pingLoop);
 
-  const overview = (await req('/api/ops/overview')).data;
+  let adminToken = ADMIN_TOKEN_ARG;
+  if (!adminToken) {
+    const bootRes = await req('/api/demo/bootstrap');
+    if (bootRes.ok && bootRes.data?.admin_token) {
+      adminToken = bootRes.data.admin_token;
+    }
+  }
+
+  const overview = (await req('/api/ops/overview', { token: adminToken })).data;
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
   const m = overview.metrics;
 

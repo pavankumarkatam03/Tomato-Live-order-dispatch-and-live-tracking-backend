@@ -369,22 +369,57 @@ export function createOrdersService({ db, config, locationStore, hub, surgeServi
       }
 
       // Release rider capacity atomically when order completes or cancels
+      if (targetStatus === ORDER_STATUS.PICKED_UP && order.assigned_rider_id) {
+        db.prepare(
+          `UPDATE riders
+           SET lat = ?,
+               lng = ?,
+               speed_mps = 0,
+               last_ping_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        ).run(order.pickup_lat, order.pickup_lng, now, now, order.assigned_rider_id);
+      }
+
       if (
         (targetStatus === ORDER_STATUS.DELIVERED || targetStatus === ORDER_STATUS.CANCELLED) &&
         order.assigned_rider_id
       ) {
         releasedRiderId = order.assigned_rider_id;
-        db.prepare(
-          `UPDATE riders
-           SET active_orders = MAX(0, active_orders - 1),
-               total_deliveries = total_deliveries + ?,
-               updated_at = ?
-           WHERE id = ?`,
-        ).run(targetStatus === ORDER_STATUS.DELIVERED ? 1 : 0, now, releasedRiderId);
+        if (targetStatus === ORDER_STATUS.DELIVERED) {
+          db.prepare(
+            `UPDATE riders
+             SET active_orders = MAX(0, active_orders - 1),
+                 total_deliveries = total_deliveries + 1,
+                 lat = ?,
+                 lng = ?,
+                 speed_mps = 0,
+                 last_ping_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          ).run(order.dropoff_lat, order.dropoff_lng, now, now, releasedRiderId);
+        } else {
+          db.prepare(
+            `UPDATE riders
+             SET active_orders = MAX(0, active_orders - 1),
+                 updated_at = ?
+             WHERE id = ?`,
+          ).run(now, releasedRiderId);
+        }
       }
 
-      // Expire open offers & close dispatch job on cancel
+      // Expire open offers, close dispatch job, and mark refund if already paid on cancel
       if (targetStatus === ORDER_STATUS.CANCELLED) {
+        if (order.payment_status === 'SUCCEEDED') {
+          db.prepare("UPDATE orders SET payment_status = 'REFUNDED' WHERE id = ?").run(orderId);
+          recordEvent({
+            orderId,
+            eventType: 'PAYMENT_REFUNDED',
+            actorId: actor.userId,
+            actorRole: actor.role,
+            metadata: { amount: Number(order.total), reason: reason || 'Order cancelled' },
+          });
+        }
         db.prepare(
           "UPDATE dispatch_offers SET status = 'CANCELLED', responded_at = ? WHERE order_id = ? AND status = 'PENDING'",
         ).run(now, orderId);
@@ -418,6 +453,22 @@ export function createOrdersService({ db, config, locationStore, hub, surgeServi
 
       updatedRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
     });
+
+    // Move rider's live spatial-grid location to restaurant on PICKED_UP or destination on DELIVERED
+    if (
+      (targetStatus === ORDER_STATUS.PICKED_UP || targetStatus === ORDER_STATUS.DELIVERED) &&
+      updatedRow?.assigned_rider_id &&
+      locationStore
+    ) {
+      const atPickup = targetStatus === ORDER_STATUS.PICKED_UP;
+      locationStore.updateLocation({
+        riderId: updatedRow.assigned_rider_id,
+        lat: atPickup ? updatedRow.pickup_lat : updatedRow.dropoff_lat,
+        lng: atPickup ? updatedRow.pickup_lng : updatedRow.dropoff_lng,
+        speedMps: 0,
+        timestamp: now,
+      });
+    }
 
     const serialized = serializeOrder(updatedRow);
 

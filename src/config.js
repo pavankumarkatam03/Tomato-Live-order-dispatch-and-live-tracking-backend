@@ -62,9 +62,11 @@ export function loadConfig(overrides = {}) {
     rateLimitGeneralMax: Number(process.env.RATE_LIMIT_GENERAL_MAX || 1200),
     rateLimitLocationMax: Number(process.env.RATE_LIMIT_LOCATION_MAX || 6000),
     rateLimitSupportMax: Number(process.env.RATE_LIMIT_SUPPORT_MAX || 60),
+    locationHistoryRetentionHours: Number(process.env.LOCATION_HISTORY_RETENTION_HOURS || 24),
 
-    geminiApiKey: process.env.GEMINI_API_KEY || '',
-    geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    adminEmail: process.env.ADMIN_EMAIL || '',
+    adminPassword: process.env.ADMIN_PASSWORD || '',
+    adminName: process.env.ADMIN_NAME || 'Ops Commander',
     ...overrides,
   };
 
