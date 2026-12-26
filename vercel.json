@@ -1,0 +1,21 @@
+{
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://tomato-live.onrender.com/api/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://tomato-live.onrender.com/health"
+    },
+    {
+      "source": "/docs",
+      "destination": "https://tomato-live.onrender.com/docs"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "https://tomato-live.onrender.com/openapi.json"
+    }
+  ]
+}
